@@ -18,6 +18,16 @@ def valores_iguais(a, b):
         abs_tol=1e-12,
     )
 
+def normalizar_boletim(valor):
+    texto = " ".join(str(valor or "").split())
+
+    if texto.casefold() in {
+        "fechamento",
+        "fechamento ptax",
+    }:
+        return "Fechamento"
+
+    return texto
 
 def consolidar_ptax(tabela):
     registros = defaultdict(list)
@@ -29,8 +39,16 @@ def consolidar_ptax(tabela):
 
     for data, ocorrencias in sorted(registros.items()):
         referencia = ocorrencias[0]
+        
+        boletim_referencia = normalizar_boletim(
+            referencia["boletim"]
+        )
 
         for atual in ocorrencias[1:]:
+            boletim_atual = normalizar_boletim(
+                atual["boletim"]
+            )
+
             iguais = (
                 valores_iguais(
                     referencia["cotacao_compra"],
@@ -40,7 +58,7 @@ def consolidar_ptax(tabela):
                     referencia["cotacao_venda"],
                     atual["cotacao_venda"],
                 )
-                and referencia["boletim"] == atual["boletim"]
+                and boletim_referencia == boletim_atual
             )
 
             if not iguais:
@@ -50,7 +68,7 @@ def consolidar_ptax(tabela):
                     f"e {atual.get('chave_raw')}"
                 )
 
-        if referencia["boletim"] != "Fechamento":
+        if boletim_referencia != "Fechamento":
             raise ValueError(
                 f"Boletim PTAX inválido em {data}: "
                 f"{referencia['boletim']}"
@@ -73,7 +91,7 @@ def consolidar_ptax(tabela):
             "cotacao_compra": referencia["cotacao_compra"],
             "cotacao_venda": referencia["cotacao_venda"],
             "data_hora_cotacao": max(timestamps) if timestamps else None,
-            "boletim": referencia["boletim"],
+            "boletim": boletim_referencia,
             "chaves_raw": " | ".join(chaves),
             "quantidade_origens": len(ocorrencias),
         })

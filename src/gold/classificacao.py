@@ -68,6 +68,14 @@ def classificar_categoria_selado(nome: str) -> str:
     if re.search(r"\bmega\b.*\bex box(?:es)?\b", nome):
         return "Special Box"
 
+    # Bundle promocional Costco com caixas Zapdos ex e Alakazam ex.
+    if (
+        "costco" in nome
+        and "zapdos ex" in nome
+        and "alakazam ex" in nome
+    ):
+        return "Collection"
+
     if any(
         termo in nome
         for termo in (

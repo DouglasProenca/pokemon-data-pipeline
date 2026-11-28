@@ -6,6 +6,8 @@ import duckdb
 import pyarrow as pa
 import pytest
 
+from src.gold.classificacao import classificar_categoria_selado
+
 from src.gold.consolidar_indicadores import (
     consolidar_ptax,
     consolidar_cdi,
@@ -434,3 +436,11 @@ def test_dimensoes_incluem_serie_categoria_e_semana():
 
     finally:
         conn.close()
+
+def test_classifica_costco_zapdos_alakazam_como_collection():
+    nome = (
+        "Costco Scarlet & Violet 151 "
+        "Zapdos ex & Alakazam ex Bundle"
+    )
+
+    assert classificar_categoria_selado(nome) == "Collection"        
