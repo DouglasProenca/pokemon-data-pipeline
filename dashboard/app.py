@@ -5,6 +5,8 @@ import plotly.express as px
 import plotly.io as pio
 import plotly.graph_objects as go
 import streamlit as st
+from pathlib import Path
+import duckdb
 
 from dashboard.database import conectar, obter_periodo
 from dashboard.finish_policy import ACABAMENTO_PREFERENCIAL_CTE
@@ -31,6 +33,260 @@ st.set_page_config(
 
 pio.templates.default = "plotly_white"
 
+def renderizar_carteiras(group_id, data_inicio, data_fim):
+    st.header("Comparação das carteiras")
+    st.caption(
+        "Simulação com capital inicial de R$ 1.000,00, "
+        "taxa de venda de 15% e avaliação pelo valor de liquidação."
+    )
+
+    if group_id != 24380:
+        st.info(
+            "A simulação de carteiras atualmente está disponível "
+            "somente para a coleção Mega Evolution (MEG)."
+        )
+        return
+
+    raiz = Path(__file__).resolve().parents[1]
+
+    arquivo = (
+        raiz
+        / "data"
+        / "gold"
+        / "portfolios"
+        / "group_id=24380"
+        / "carteira.parquet"
+    )
+
+    if not arquivo.exists():
+        st.warning("Arquivo de simulação não encontrado.")
+        return
+
+    try:
+        df = duckdb.sql(
+            """
+            SELECT
+                data,
+                group_id,
+                carteira,
+                valor_brl,
+                retorno_acumulado,
+                taxa_venda
+            FROM read_parquet(?, hive_partitioning = false)
+            WHERE group_id = 24380
+              AND data BETWEEN ? AND ?
+            ORDER BY data, carteira
+            """,
+            params=[str(arquivo), data_inicio, data_fim],
+        ).df()
+
+    except Exception as erro:
+        st.error(f"Erro ao carregar as carteiras: {erro}")
+        return
+
+    if df.empty:
+        st.info("Não existem resultados de carteiras nesse período.")
+        return
+
+    esperadas = {
+        "selado", "cesta_raras", "propria", "dolar", "cdi"
+    }
+
+    encontradas = set(df["carteira"].unique())
+
+    if encontradas != esperadas:
+        st.error("O arquivo não contém todas as cinco estratégias.")
+        return
+
+    if df.duplicated(["data", "group_id", "carteira"]).any():
+        st.error("Foram encontrados registros duplicados.")
+        return
+
+    nomes = {
+        "selado": "Selado",
+        "cesta_raras": "Cesta de raras",
+        "propria": "Carteira própria",
+        "dolar": "Dólar",
+        "cdi": "CDI",
+    }
+
+    df["estrategia"] = df["carteira"].map(nomes)
+
+    df = df.sort_values(["carteira", "data"])
+
+    df["drawdown_pct"] = (
+        df["valor_brl"]
+        / df.groupby("carteira")["valor_brl"].cummax()
+        - 1
+    ) * 100
+
+    finais = (
+        df.sort_values("data")
+        .groupby("carteira")
+        .tail(1)
+        .copy()
+    )
+
+    drawdowns = (
+        df.groupby("carteira")["drawdown_pct"]
+        .min()
+    )
+
+    finais["drawdown_maximo_pct"] = (
+        finais["carteira"].map(drawdowns)
+    )
+
+    finais = finais.sort_values(
+        "retorno_acumulado",
+        ascending=False,
+    )
+
+    # Indicadores principais
+    st.subheader("Patrimônio final por estratégia")
+
+    colunas = st.columns(5)
+
+    for coluna, (_, item) in zip(
+        colunas,
+        finais.iterrows(),
+    ):
+        with coluna:
+            st.metric(
+                item["estrategia"],
+                moeda_brl(item["valor_brl"]),
+                f"{item['retorno_acumulado']:.2%}",
+            )
+
+    st.divider()
+
+    # Evolução patrimonial
+    st.subheader("Evolução do patrimônio")
+
+    fig_patrimonio = px.line(
+        df,
+        x="data",
+        y="valor_brl",
+        color="estrategia",
+        markers=True,
+        labels={
+            "data": "Data",
+            "valor_brl": "Patrimônio (R$)",
+            "estrategia": "Estratégia",
+        },
+    )
+
+    fig_patrimonio.update_layout(
+        template="plotly_dark",
+        height=400,
+        hovermode="x unified",
+        margin={"t": 30, "r": 20, "b": 40, "l": 60},
+    )
+
+    st.plotly_chart(
+        fig_patrimonio,
+        width="stretch",
+    )
+
+    st.divider()
+
+    # Retorno acumulado
+    esquerda, direita = st.columns(2)
+
+    with esquerda:
+        st.subheader("Rentabilidade acumulada")
+
+        fig_retorno = px.line(
+            df,
+            x="data",
+            y="retorno_acumulado",
+            color="estrategia",
+            markers=True,
+            labels={
+                "data": "Data",
+                "retorno_acumulado": "Retorno",
+                "estrategia": "Estratégia",
+            },
+        )
+
+        fig_retorno.update_layout(
+            template="plotly_dark",
+            height=330,
+            yaxis_title="Retorno (%)",
+            margin={"t": 30, "r": 15, "b": 40, "l": 50},
+        )
+
+        fig_retorno.update_yaxes(ticksuffix="%")
+        fig_retorno.update_traces(
+            hovertemplate="%{y:.2f}%<extra>%{fullData.name}</extra>"
+        )
+
+        # Os dados de origem estão em fração; converter para percentual.
+        for trace in fig_retorno.data:
+            trace.y = [valor * 100 for valor in trace.y]
+
+        st.plotly_chart(
+            fig_retorno,
+            width="stretch",
+        )
+
+    with direita:
+        st.subheader("Drawdown das carteiras")
+
+        fig_drawdown = px.line(
+            df,
+            x="data",
+            y="drawdown_pct",
+            color="estrategia",
+            markers=True,
+            labels={
+                "data": "Data",
+                "drawdown_pct": "Drawdown (%)",
+                "estrategia": "Estratégia",
+            },
+        )
+
+        fig_drawdown.update_layout(
+            template="plotly_dark",
+            height=330,
+            margin={"t": 30, "r": 15, "b": 40, "l": 50},
+        )
+
+        fig_drawdown.update_yaxes(ticksuffix="%")
+
+        st.plotly_chart(
+            fig_drawdown,
+            width="stretch",
+        )
+
+    st.divider()
+
+    # Tabela de resultados
+    st.subheader("Resumo comparativo")
+
+    tabela = [
+        {
+            "Estratégia": item["estrategia"],
+            "Patrimônio": moeda_brl(item["valor_brl"]),
+            "Retorno": f"{item['retorno_acumulado']:.2%}",
+            "Drawdown máx.": f"{item['drawdown_maximo_pct']:.2f}%",
+            "Taxa": f"{item['taxa_venda']:.0%}",
+        }
+        for _, item in finais.iterrows()
+    ]
+
+    st.dataframe(
+        tabela,
+        hide_index=True,
+        width="stretch",
+    )
+
+    st.caption(
+        f"Período: {df['data'].min():%d/%m/%Y} até "
+        f"{df['data'].max():%d/%m/%Y}. "
+        "Os valores representam a liquidação das posições, "
+        "já considerando a taxa de venda. O drawdown é medido "
+        "sobre o pico de patrimônio observado na série."
+    )
 
 def obter_catalogo(conn):
     return conn.execute("""
@@ -397,6 +653,7 @@ def renderizar():
             "3. Coleções",
             "4. Raridade",
             "5. Risco x retorno",
+            "6. Carteiras",
         ])
 
         # -------------------------------------------------------
@@ -1164,6 +1421,16 @@ def renderizar():
                     "Destaques de retorno",
                     limite=3,
                 )
+
+        # -------------------------------------------------------
+        # PAINEL 6 — CARTEIRAS
+        # -------------------------------------------------------
+        with abas[5]:
+            renderizar_carteiras(
+                group_id,
+                data_inicio,
+                data_fim,
+            )
 
     finally:
         conn.close()
